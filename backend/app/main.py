@@ -18,8 +18,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth_routes, drive_repo, sheets_repo
-from .audio_convert import AudioConversionError, convert_to_mono_flac
+from . import audio_convert, auth_routes, drive_repo, sheets_repo
+from .audio_convert import AudioConversionError
 from .auth import require_user
 from .config import get_settings
 from .google_clients import GoogleApiRetryExhausted
@@ -113,7 +113,11 @@ async def upload_recording(
             raise HTTPException(status_code=400, detail="Uploaded file is empty")
 
         try:
-            convert_to_mono_flac(str(input_path), str(output_path))
+            # Today's fixed output; read from the settings row from task 18 on.
+            # The result (actual rate/duration) is logged to `recordings` then.
+            audio_convert.convert(
+                str(input_path), str(output_path), format="flac", sample_rate="preserve", channels="mono"
+            )
         except AudioConversionError as exc:
             logger.exception("Audio conversion failed for utterance %s", utterance_id)
             raise HTTPException(status_code=500, detail=f"Audio conversion failed: {exc}") from exc

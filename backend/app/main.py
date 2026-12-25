@@ -5,13 +5,20 @@ import tempfile
 import uuid
 from pathlib import Path
 
+from dotenv import load_dotenv
+
+# db.py (DATABASE_URL) and auth.py (SESSION_SECRET) read os.environ directly,
+# so put backend/.env there for local runs. Real env vars win. In Docker there
+# is no .env file and this does nothing.
+load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=False)
+
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import drive_repo, sheets_repo
+from . import auth_routes, drive_repo, sheets_repo
 from .audio_convert import AudioConversionError, convert_to_mono_flac
 from .config import get_settings
 from .google_clients import GoogleApiRetryExhausted
@@ -28,6 +35,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Must be registered before the SPA catch-all route at the bottom of this file.
+app.include_router(auth_routes.router)
 
 
 class UtteranceOut(BaseModel):

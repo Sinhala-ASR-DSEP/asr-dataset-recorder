@@ -153,11 +153,17 @@ async def upload_recording(utterance_id: str, user: str, file: UploadFile = File
 # --- Static frontend (built by Vite into ../frontend/dist, copied into the image) ---
 FRONTEND_DIST = Path(__file__).resolve().parent.parent / "static"
 if FRONTEND_DIST.exists():
+    FRONTEND_ROOT = FRONTEND_DIST.resolve()
     app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
 
     @app.get("/{full_path:path}")
     def spa_catch_all(full_path: str):
-        candidate = FRONTEND_DIST / full_path
-        if full_path and candidate.is_file():
-            return FileResponse(candidate)
+        name = full_path.strip("/")
+        if name:
+            # The file as named (favicon.svg, ...), then an extra Vite page
+            # (/login -> login.html). Only ever serve files inside FRONTEND_DIST.
+            for candidate in (FRONTEND_DIST / name, FRONTEND_DIST / f"{name}.html"):
+                resolved = candidate.resolve()
+                if resolved.is_relative_to(FRONTEND_ROOT) and resolved.is_file():
+                    return FileResponse(resolved)
         return FileResponse(FRONTEND_DIST / "index.html")

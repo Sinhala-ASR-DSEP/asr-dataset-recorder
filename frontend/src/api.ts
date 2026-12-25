@@ -28,6 +28,32 @@ async function handle<T>(res: Response): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+export interface Me {
+  speaker: string;
+  is_admin: boolean;
+}
+
+export async function login(speaker: string, accessCode: string): Promise<Me> {
+  const res = await fetch("/api/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ speaker, access_code: accessCode }),
+  });
+  return handle<Me>(res);
+}
+
+export async function logout(): Promise<void> {
+  const res = await fetch("/api/logout", { method: "POST" });
+  if (!res.ok) throw new ApiError(res.statusText, res.status);
+}
+
+/** The logged-in user, or null when not logged in (401). */
+export async function fetchMe(): Promise<Me | null> {
+  const res = await fetch("/api/me");
+  if (res.status === 401) return null;
+  return handle<Me>(res);
+}
+
 export async function fetchUsers(): Promise<string[]> {
   const res = await fetch("/api/users");
   return handle<string[]>(res);

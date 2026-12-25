@@ -18,10 +18,11 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import audio_convert, auth_routes, drive_repo, sheets_repo
+from . import audio_convert, auth_routes, drive_repo, settings_repo, sheets_repo
 from .audio_convert import AudioConversionError
 from .auth import require_user
 from .config import get_settings
+from .drive_repo import DriveNotConfiguredError, DrivePatternError
 from .google_clients import GoogleApiRetryExhausted
 from .models import User
 from .sheets_repo import SheetSchemaError, UtteranceNotFoundError
@@ -80,6 +81,7 @@ async def upload_recording(
     utterance_id: str, file: UploadFile = File(...), current: User = Depends(require_user)
 ) -> UtteranceOut:
     settings = get_settings()
+    app_settings = settings_repo.get_settings()
     user = current.speaker
 
     try:
@@ -99,7 +101,12 @@ async def upload_recording(
         tmp_path = Path(tmpdir)
         input_suffix = Path(file.filename or "recording.webm").suffix or ".webm"
         input_path = tmp_path / f"input{input_suffix}"
-        output_path = tmp_path / f"{uuid.uuid4().hex}.flac"
+        # Today's fixed output; read from the settings row from task 18 on.
+        output_format, sample_rate, channels = "flac", "preserve", "mono"
+        # A temp name only (the Drive name comes from the settings' patterns),
+        # but ffmpeg picks the container from its extension.
+        extension = audio_convert.FORMATS[output_format].extension
+        output_path = tmp_path / f"{uuid.uuid4().hex}.{extension}"
 
         size = 0
         with open(input_path, "wb") as f:
@@ -113,17 +120,29 @@ async def upload_recording(
             raise HTTPException(status_code=400, detail="Uploaded file is empty")
 
         try:
-            # Today's fixed output; read from the settings row from task 18 on.
-            # The result (actual rate/duration) is logged to `recordings` then.
-            audio_convert.convert(
-                str(input_path), str(output_path), format="flac", sample_rate="preserve", channels="mono"
+            # The result's actual rate/duration is logged to `recordings` from task 18.
+            converted = audio_convert.convert(
+                str(input_path), str(output_path), format=output_format, sample_rate=sample_rate, channels=channels
             )
         except AudioConversionError as exc:
             logger.exception("Audio conversion failed for utterance %s", utterance_id)
             raise HTTPException(status_code=500, detail=f"Audio conversion failed: {exc}") from exc
 
         try:
-            _file_id, link = drive_repo.upload_or_replace_flac(user, utterance_id, str(output_path))
+            _file_id, link = drive_repo.upload_recording(
+                app_settings,
+                user,
+                utterance_id,
+                str(output_path),
+                extension=converted.extension,
+                content_type=converted.content_type,
+            )
+        except (DriveNotConfiguredError, DrivePatternError) as exc:
+            logger.error("Drive storage misconfigured for utterance %s: %s", utterance_id, exc)
+            raise HTTPException(
+                status_code=500,
+                detail=f"Recording storage is misconfigured: {exc} Nothing was saved.",
+            ) from exc
         except GoogleApiRetryExhausted as exc:
             logger.exception("Drive upload failed for utterance %s", utterance_id)
             raise HTTPException(

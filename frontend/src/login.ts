@@ -97,6 +97,8 @@ function render() {
       if (err instanceof ApiError && err.status === 401) {
         showError("That name and access code don't match. Check both and try again.");
         codeInput.select();
+      } else if (err instanceof ApiError && err.status === 429) {
+        showError(err.message); // "Too many failed attempts. Try again in N minutes."
       } else {
         showError("Couldn't reach the server. Check your connection and try again.");
       }

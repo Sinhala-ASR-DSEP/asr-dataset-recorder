@@ -1,8 +1,18 @@
 import "./style.css";
-import { ApiError, fetchUsers, fetchUtterances, uploadRecording, type Utterance } from "./api";
+import {
+  ApiError,
+  fetchMe,
+  fetchMyUtterances,
+  isAuthError,
+  logout,
+  redirectToLogin,
+  uploadRecording,
+  type Utterance,
+} from "./api";
 import { Recorder, extensionForMimeType } from "./recorder";
 
-const STORAGE_KEY = "asr-recorder:selected-user";
+// Left over from the old name picker; the logged-in session replaces it.
+localStorage.removeItem("asr-recorder:selected-user");
 
 const app = document.getElementById("app")!;
 
@@ -13,7 +23,7 @@ type AppState = {
 };
 
 const state: AppState = {
-  user: localStorage.getItem(STORAGE_KEY),
+  user: null, // the logged-in speaker, set in boot()
   utterances: [],
   currentIndex: 0,
 };
@@ -38,82 +48,36 @@ async function boot() {
     return;
   }
 
-  if (!state.user) {
-    await renderUserPicker();
-  } else {
-    await loadUserAndRender();
-  }
-}
-
-async function renderUserPicker(errorMessage?: string) {
-  app.innerHTML = `
-    <div class="min-h-screen flex items-center justify-center px-4">
-      <div class="w-full max-w-sm">
-        <div class="text-center mb-8">
-          <div class="mx-auto mb-4 h-12 w-12 rounded-2xl bg-accent-500 flex items-center justify-center shadow-lg shadow-accent-200">
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" class="h-6 w-6">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3.75 3.75 0 01-3.75-3.75V4.5a3.75 3.75 0 117.5 0v7.5a3.75 3.75 0 01-3.75 3.75z" />
-            </svg>
-          </div>
-          <h1 class="text-2xl font-semibold tracking-tight text-sand-50">Recording Studio</h1>
-          <p class="mt-1.5 text-sm font-medium text-accent-400">Select your name to see your assigned utterances.</p>
-        </div>
-        <div class="bg-sand-100 rounded-2xl shadow-sm border border-sand-300 p-6">
-          <label class="block text-sm font-medium text-ink-700 mb-2" for="user-select">Your name</label>
-          <select id="user-select" class="w-full rounded-lg border border-sand-300 bg-sand-100 px-3 py-2.5 text-ink-900 shadow-sm focus:border-accent-400 focus:ring-2 focus:ring-accent-400/40 outline-none transition">
-            <option value="">Loading names…</option>
-          </select>
-          ${errorMessage ? `<p class="mt-3 text-sm text-clay-600">${escapeHtml(errorMessage)}</p>` : ""}
-          <button id="continue-btn" disabled class="mt-4 w-full rounded-lg bg-accent-500 disabled:bg-sand-200 disabled:text-ink-500 text-ink-900 font-semibold py-2.5 shadow-sm transition hover:bg-accent-400 disabled:hover:bg-sand-200">
-            Continue
-          </button>
-        </div>
-      </div>
-    </div>
-  `;
-
-  const select = document.getElementById("user-select") as HTMLSelectElement;
-  const continueBtn = document.getElementById("continue-btn") as HTMLButtonElement;
-
+  app.innerHTML = renderLoadingShell();
   try {
-    const users = await fetchUsers();
-    if (users.length === 0) {
-      select.innerHTML = `<option value="">No users found in sheet</option>`;
+    const me = await fetchMe();
+    if (!me) {
+      redirectToLogin();
       return;
     }
-    select.innerHTML =
-      `<option value="">Choose a name…</option>` +
-      users.map((u) => `<option value="${escapeHtml(u)}">${escapeHtml(u)}</option>`).join("");
+    state.user = me.speaker;
   } catch (err) {
-    select.innerHTML = `<option value="">Failed to load</option>`;
-    showFatalBanner(errorText(err));
+    renderFatalError(errorText(err));
     return;
   }
-
-  select.addEventListener("change", () => {
-    continueBtn.disabled = !select.value;
-  });
-
-  continueBtn.addEventListener("click", async () => {
-    if (!select.value) return;
-    state.user = select.value;
-    localStorage.setItem(STORAGE_KEY, state.user);
-    await loadUserAndRender();
-  });
+  await loadUserAndRender();
 }
 
 async function loadUserAndRender() {
   app.innerHTML = renderLoadingShell();
   try {
-    state.utterances = await fetchUtterances(state.user!);
+    state.utterances = await fetchMyUtterances();
   } catch (err) {
-    if (err instanceof ApiError && err.status === 404) {
-      await renderUserPicker(`No utterances found for "${state.user}". Try a different name.`);
-      state.user = null;
-      localStorage.removeItem(STORAGE_KEY);
+    if (isAuthError(err)) {
+      redirectToLogin();
       return;
     }
     renderFatalError(errorText(err));
+    return;
+  }
+
+  if (state.utterances.length === 0) {
+    renderNothingAssigned();
     return;
   }
 
@@ -122,6 +86,19 @@ async function loadUserAndRender() {
   revisiting = false;
 
   renderMain();
+}
+
+function renderNothingAssigned() {
+  app.innerHTML = `
+    <div class="min-h-screen flex items-center justify-center px-4">
+      <div class="max-w-md w-full text-center bg-sand-100 rounded-2xl shadow-sm border border-sand-300 p-8">
+        <h2 class="text-lg font-semibold text-ink-900">Nothing to record yet</h2>
+        <p class="mt-2 text-sm text-ink-500">Hi ${escapeHtml(state.user!)}. No utterances are assigned to you yet. Check back later, or ask the project admin.</p>
+        <button id="logout-btn" class="mt-5 rounded-lg border border-sand-300 bg-sand-100 text-ink-700 text-sm font-medium px-4 py-2 hover:bg-sand-200 transition">Log out</button>
+      </div>
+    </div>
+  `;
+  document.getElementById("logout-btn")?.addEventListener("click", logOut);
 }
 
 function renderLoadingShell(): string {
@@ -163,14 +140,15 @@ function showFatalBanner(message: string) {
   setTimeout(() => el.remove(), 5000);
 }
 
-function switchUser() {
-  localStorage.removeItem(STORAGE_KEY);
-  state.user = null;
-  state.utterances = [];
-  revisiting = false;
+async function logOut() {
   recorder.cancel();
   resetRecordingUi();
-  renderUserPicker();
+  try {
+    await logout();
+  } catch {
+    // Even if the server call fails, leave: the login page re-checks the session.
+  }
+  window.location.replace("/login");
 }
 
 // ---------- Main recording screen ----------
@@ -193,9 +171,9 @@ function renderMain() {
               <p class="text-xs font-medium text-ink-500 uppercase tracking-wide">Contributor</p>
               <p class="text-base font-semibold text-ink-900">${escapeHtml(state.user!)}</p>
             </div>
-            <button id="switch-user-btn" class="inline-flex items-center gap-1 rounded-md border border-sand-300 bg-sand-100 px-2.5 py-1 text-xs font-medium text-ink-500 shadow-sm hover:bg-sand-200 hover:text-ink-900 active:scale-95 transition">
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="h-3.5 w-3.5"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 21 3 16.5m0 0L7.5 12M3 16.5h13.5m0-13.5L21 7.5m0 0L16.5 12M21 7.5H7.5" /></svg>
-              Switch
+            <button id="logout-btn" class="inline-flex items-center gap-1 rounded-md border border-sand-300 bg-sand-100 px-2.5 py-1 text-xs font-medium text-ink-500 shadow-sm hover:bg-sand-200 hover:text-ink-900 active:scale-95 transition">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="h-3.5 w-3.5"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0 0 13.5 3h-6a2.25 2.25 0 0 0-2.25 2.25v13.5A2.25 2.25 0 0 0 7.5 21h6a2.25 2.25 0 0 0 2.25-2.25V15m3 0 3-3m0 0-3-3m3 3H9" /></svg>
+              Log out
             </button>
           </div>
           <div class="mt-4">
@@ -217,7 +195,7 @@ function renderMain() {
     </div>
   `;
 
-  document.getElementById("switch-user-btn")?.addEventListener("click", switchUser);
+  document.getElementById("logout-btn")?.addEventListener("click", logOut);
   renderUtteranceList();
 
   if (!showDoneCard && current) {
@@ -371,7 +349,7 @@ function wireRecordingCard(u: Utterance) {
 
     try {
       const ext = extensionForMimeType(previewMimeType);
-      const updated = await uploadRecording(u.utterance_id, state.user!, previewBlob, `recording.${ext}`);
+      const updated = await uploadRecording(u.utterance_id, previewBlob, `recording.${ext}`);
       const idx = state.utterances.findIndex((x) => x.utterance_id === u.utterance_id);
       if (idx !== -1) state.utterances[idx] = updated;
 
@@ -385,8 +363,15 @@ function wireRecordingCard(u: Utterance) {
 
       renderMain();
     } catch (err) {
-      saveError = errorText(err);
-      saveErrorEl.textContent = saveError;
+      if (isAuthError(err)) {
+        // Session ended mid-take. Don't navigate away: that would lose the
+        // recording. Log in again in a new tab, then press Save here.
+        saveError = "You've been logged out.";
+        saveErrorEl.innerHTML = `You've been logged out. <a href="/login" target="_blank" rel="noopener" class="underline font-medium">Log in again in a new tab</a>, then press Save recording here.`;
+      } else {
+        saveError = errorText(err);
+        saveErrorEl.textContent = saveError;
+      }
       saveErrorEl.classList.remove("hidden");
       saveBtn.disabled = false;
       saveBtn.textContent = "Save recording";

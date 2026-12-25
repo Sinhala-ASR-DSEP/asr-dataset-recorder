@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 # is no .env file and this does nothing.
 load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=False)
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -20,8 +20,10 @@ from pydantic import BaseModel
 
 from . import auth_routes, drive_repo, sheets_repo
 from .audio_convert import AudioConversionError, convert_to_mono_flac
+from .auth import require_user
 from .config import get_settings
 from .google_clients import GoogleApiRetryExhausted
+from .models import User
 from .sheets_repo import SheetSchemaError, UtteranceNotFoundError
 
 logging.basicConfig(level=logging.INFO)
@@ -60,34 +62,25 @@ def _to_out(u: sheets_repo.Utterance) -> UtteranceOut:
     )
 
 
-@app.get("/api/users")
-def get_users() -> list[str]:
+@app.get("/api/me/utterances")
+def get_my_utterances(current: User = Depends(require_user)) -> list[UtteranceOut]:
+    """The logged-in speaker's rows. An empty list means nothing is assigned yet."""
     try:
-        return sheets_repo.list_distinct_users()
+        utterances = sheets_repo.list_utterances_for_user(current.speaker)
     except SheetSchemaError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     except GoogleApiRetryExhausted as exc:
         raise HTTPException(status_code=503, detail=f"Google Sheets unavailable: {exc}") from exc
-
-
-@app.get("/api/users/{user}/utterances")
-def get_utterances_for_user(user: str) -> list[UtteranceOut]:
-    try:
-        utterances = sheets_repo.list_utterances_for_user(user)
-    except SheetSchemaError as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
-    except GoogleApiRetryExhausted as exc:
-        raise HTTPException(status_code=503, detail=f"Google Sheets unavailable: {exc}") from exc
-
-    if not utterances:
-        raise HTTPException(status_code=404, detail=f"No utterances found for user '{user}'")
 
     return [_to_out(u) for u in utterances]
 
 
 @app.post("/api/utterances/{utterance_id}/recording")
-async def upload_recording(utterance_id: str, user: str, file: UploadFile = File(...)) -> UtteranceOut:
+async def upload_recording(
+    utterance_id: str, file: UploadFile = File(...), current: User = Depends(require_user)
+) -> UtteranceOut:
     settings = get_settings()
+    user = current.speaker
 
     try:
         utterance = sheets_repo.find_utterance(utterance_id)
